@@ -1,0 +1,18 @@
+Terraform v1.9.0
+Initializing the backend...
+
+Initializing provider plugins...
+
+Terraform has been successfully initialized!
+
+Running terraform validate...
+
+Error: Unsupported argument
+
+  on main.tf line 12, in resource "aws_instance" "web":
+  12:   instance_typee = "t3.micro"
+
+An argument named "instance_typee" is not expected here.
+
+Error: Terraform validation failed.
+Process completed with exit code 1.

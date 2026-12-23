@@ -1,0 +1,135 @@
+
+name: Terraform CI and Failure Analyzer
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'terraform/**'
+      - 'analyzer/**'
+      - '.github/workflows/ci-pipeline.yml'
+
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'terraform/**'
+      - 'analyzer/**'
+      - '.github/workflows/ci-pipeline.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  terraform-ci:
+    name: Terraform Validation and Failure Analysis
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Download repository source code
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      # 2. Install Terraform CLI
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.14.6"
+          terraform_wrapper: false
+
+      # 3. Prepare a shared log file
+      - name: Prepare reports directory
+        run: |
+          mkdir -p reports
+          touch reports/terraform-pipeline.log
+
+      # 4. Check Terraform formatting
+      - name: Terraform Format Check
+        id: fmt
+        continue-on-error: true
+        working-directory: terraform
+        shell: bash
+        run: |
+          set +e
+          echo "=== TERRAFORM FORMAT CHECK ===" | tee -a ../reports/terraform-pipeline.log
+          terraform fmt -check -diff -recursive 2>&1 | tee -a ../reports/terraform-pipeline.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "Error: terraform fmt -check failed. Files need formatting." | tee -a ../reports/terraform-pipeline.log
+          fi
+          exit "$status"
+
+      # 5. Initialize Terraform
+      - name: Terraform Init
+        id: init
+        continue-on-error: true
+        working-directory: terraform
+        shell: bash
+        run: |
+          set +e
+          echo "=== TERRAFORM INIT ===" | tee -a ../reports/terraform-pipeline.log
+          terraform init -backend=false -input=false -no-color 2>&1 | tee -a ../reports/terraform-pipeline.log
+          status=${PIPESTATUS[0]}
+          exit "$status"
+
+      # 6. Validate Terraform configuration
+      - name: Terraform Validate
+        id: validate
+        if: steps.init.outcome == 'success'
+        continue-on-error: true
+        working-directory: terraform
+        shell: bash
+        run: |
+          set +e
+          echo "=== TERRAFORM VALIDATE ===" | tee -a ../reports/terraform-pipeline.log
+          terraform validate -no-color 2>&1 | tee -a ../reports/terraform-pipeline.log
+          status=${PIPESTATUS[0]}
+          exit "$status"
+
+      # 7. Configure Python
+      - name: Setup Python
+        if: always()
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      # 8. Execute the failure analyzer
+      - name: Analyze Terraform pipeline logs
+        id: analyze
+        if: always()
+        run: |
+          python analyzer/analyze_logs.py reports/terraform-pipeline.log > reports/failure-analysis.txt 2>&1
+          cat reports/failure-analysis.txt
+
+      # 9. Upload logs and analysis report
+      - name: Upload failure analysis report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: terraform-ci-report-${{ github.run_number }}
+          path: reports/
+          if-no-files-found: warn
+          retention-days: 7
+
+      # 10. Fail the workflow if Terraform validation failed
+      - name: Set final pipeline status
+        if: always()
+        env:
+          FMT_OUTCOME: ${{ steps.fmt.outcome }}
+          INIT_OUTCOME: ${{ steps.init.outcome }}
+          VALIDATE_OUTCOME: ${{ steps.validate.outcome }}
+          ANALYZE_OUTCOME: ${{ steps.analyze.outcome }}
+        shell: bash
+        run: |
+          if [[ "$FMT_OUTCOME" == "failure" ||
+                "$INIT_OUTCOME" == "failure" ||
+                "$VALIDATE_OUTCOME" == "failure" ||
+                "$ANALYZE_OUTCOME" == "failure" ]]; then
+            echo "::error::Terraform CI failed. Check the failure analysis artifact."
+            exit 1
+          fi
+
+          echo "Terraform CI completed successfully."
